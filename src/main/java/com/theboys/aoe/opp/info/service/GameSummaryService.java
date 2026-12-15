@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.theboys.aoe.opp.info.dao.GameSummaryDao;
+import com.theboys.aoe.opp.info.dto.CivilizationStatsDto;
 import com.theboys.aoe.opp.info.dto.GameAnalysisResponse;
 import com.theboys.aoe.opp.info.dto.MatchupAnalysisRequest;
 import com.theboys.aoe.opp.info.dto.MatchupAnalysisResponse;
@@ -15,12 +16,18 @@ import com.theboys.aoe.opp.info.exception.BusinessException;
 import com.theboys.aoe.opp.info.exception.NotFoundException;
 import com.theboys.aoe.opp.info.repository.db.GameSummaryDbRepository;
 import com.theboys.aoe.opp.info.repository.http.GameSummaryRepository;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -169,6 +176,89 @@ public class GameSummaryService {
         return gameSummaryDbRepository.findByGameId(gameId)
             .map(dao -> dao.getSummaryData() != null ? dao.getSummaryData().toString() : "{}")
             .orElseThrow(() -> new NotFoundException("Game summary not found for gameId: " + gameId));
+    }
+
+    public List<CivilizationStatsDto> getCivilizationStats(final String leaderboard) {
+        final List<GameSummaryDao> rows = (leaderboard == null)
+            ? gameSummaryDbRepository.findAll()
+            : gameSummaryDbRepository.findByLeaderboard(leaderboard);
+
+        final Map<String, int[]> civCounts = new HashMap<>();
+
+        for (final GameSummaryDao row : rows) {
+            final JsonNode summaryData = row.getSummaryData();
+            if (summaryData == null || !summaryData.isObject()) {
+                continue;
+            }
+
+            final Set<String> gameCivs = new HashSet<>();
+            final Set<String> winningCivs = new HashSet<>();
+
+            final JsonNode winningTeam = summaryData.path("winningTeam");
+            if (winningTeam.isObject()) {
+                for (final String civilization : extractCivilizations(winningTeam.path("players"))) {
+                    gameCivs.add(civilization);
+                    winningCivs.add(civilization);
+                }
+            }
+
+            final JsonNode losingTeams = summaryData.path("losingTeams");
+            if (losingTeams.isArray()) {
+                for (final JsonNode team : losingTeams) {
+                    if (team.isObject()) {
+                        gameCivs.addAll(extractCivilizations(team.path("players")));
+                    }
+                }
+            }
+
+            for (final String civilization : gameCivs) {
+                civCounts.computeIfAbsent(civilization, key -> new int[2])[0]++;
+            }
+            for (final String civilization : winningCivs) {
+                civCounts.computeIfAbsent(civilization, key -> new int[2])[1]++;
+            }
+        }
+
+        final List<CivilizationStatsDto> stats = new ArrayList<>();
+        for (final Map.Entry<String, int[]> entry : civCounts.entrySet()) {
+            final int gamesPlayed = entry.getValue()[0];
+            final int wins = entry.getValue()[1];
+            final double winRate = BigDecimal.valueOf(wins)
+                .divide(BigDecimal.valueOf(gamesPlayed), 3, RoundingMode.HALF_UP)
+                .doubleValue();
+
+            stats.add(CivilizationStatsDto.builder()
+                .withCivilization(entry.getKey())
+                .withGamesPlayed(gamesPlayed)
+                .withWins(wins)
+                .withWinRate(winRate)
+                .build());
+        }
+
+        stats.sort(Comparator
+            .comparing(CivilizationStatsDto::getWins, Comparator.reverseOrder())
+            .thenComparing(CivilizationStatsDto::getGamesPlayed, Comparator.reverseOrder())
+            .thenComparing(CivilizationStatsDto::getCivilization, String::compareTo));
+
+        return stats;
+    }
+
+    private List<String> extractCivilizations(final JsonNode players) {
+        final List<String> civilizations = new ArrayList<>();
+        if (players == null || !players.isArray()) {
+            return civilizations;
+        }
+        for (final JsonNode player : players) {
+            if (!player.isObject()) {
+                continue;
+            }
+            final JsonNode civilizationNode = player.get("civilization");
+            if (civilizationNode == null || !civilizationNode.isTextual() || civilizationNode.asText().isBlank()) {
+                continue;
+            }
+            civilizations.add(civilizationNode.asText());
+        }
+        return civilizations;
     }
 
     public GameAnalysisResponse getGameAnalysis(final String gameId) {

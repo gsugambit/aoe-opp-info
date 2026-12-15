@@ -13,4 +13,6 @@ public interface GameSummaryDbRepository extends JpaRepository<GameSummaryDao, S
     Optional<GameSummaryDao> findByGameId(final String gameId);
 
     List<GameSummaryDao> findByProfileId(final String profileId);
+
+    List<GameSummaryDao> findByLeaderboard(final String leaderboard);
 }
