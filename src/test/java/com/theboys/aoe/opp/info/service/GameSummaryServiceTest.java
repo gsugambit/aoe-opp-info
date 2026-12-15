@@ -3,6 +3,7 @@ package com.theboys.aoe.opp.info.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.theboys.aoe.opp.info.dao.GameSummaryDao;
+import com.theboys.aoe.opp.info.dto.CivilizationStatsDto;
 import com.theboys.aoe.opp.info.dto.GameAnalysisResponse;
 import com.theboys.aoe.opp.info.dto.MatchupAnalysisRequest;
 import com.theboys.aoe.opp.info.dto.MatchupAnalysisResponse;
@@ -22,6 +23,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -552,5 +554,298 @@ public class GameSummaryServiceTest {
         assertEquals("Dry Arabia", response.getMapName());
         assertEquals(1200, response.getDurationSeconds());
         assertTrue(response.getPlayers().isEmpty());
+    }
+
+    private GameSummaryDao statsDao(final String gameId, final String summaryDataJson) throws Exception {
+        final GameSummaryDao dao = new GameSummaryDao();
+        dao.setGameId(gameId);
+        dao.setProfileId("3861757");
+        dao.setGamerName("GSUGambit");
+        dao.setLeaderboard("rm_1v1");
+        if (summaryDataJson != null) {
+            dao.setSummaryData(objectMapper.readTree(summaryDataJson));
+        }
+        return dao;
+    }
+
+    private String winLoseRow(final String winner, final String loser) {
+        return "{\"winningTeam\":{\"players\":[{\"name\":\"p1\",\"civilization\":\"" + winner + "\"}]},"
+            + "\"losingTeams\":[{\"players\":[{\"name\":\"p2\",\"civilization\":\"" + loser + "\"}]}]}";
+    }
+
+    private CivilizationStatsDto statsFor(final List<CivilizationStatsDto> stats, final String civilization) {
+        return stats.stream()
+            .filter(dto -> civilization.equals(dto.getCivilization()))
+            .findFirst()
+            .orElseThrow();
+    }
+
+    @Test
+    public void testGetCivilizationStats_MixedWinningAndLosingRows() throws Exception {
+        // given
+        final GameSummaryDao row1 = statsDao("g1", winLoseRow("Britons", "Germans"));
+        final GameSummaryDao row2 = statsDao("g2", winLoseRow("Germans", "Britons"));
+        when(gameSummaryDbRepository.findAll()).thenReturn(List.of(row1, row2));
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        assertEquals(2, stats.size());
+        final CivilizationStatsDto britons = statsFor(stats, "Britons");
+        assertEquals(2, britons.getGamesPlayed());
+        assertEquals(1, britons.getWins());
+        assertEquals(0.5, britons.getWinRate(), 0.0001);
+        final CivilizationStatsDto germans = statsFor(stats, "Germans");
+        assertEquals(2, germans.getGamesPlayed());
+        assertEquals(1, germans.getWins());
+        assertEquals(0.5, germans.getWinRate(), 0.0001);
+        verify(gameSummaryDbRepository).findAll();
+    }
+
+    @Test
+    public void testGetCivilizationStats_NullOrMissingWinningTeam() throws Exception {
+        // given
+        final GameSummaryDao row1 = statsDao("g1",
+            "{\"winningTeam\":null,\"losingTeams\":[{\"players\":[{\"name\":\"p1\",\"civilization\":\"Britons\"}]}]}");
+        final GameSummaryDao row2 = statsDao("g2",
+            "{\"losingTeams\":[{\"players\":[{\"name\":\"p1\",\"civilization\":\"Britons\"},{\"name\":\"p2\",\"civilization\":\"Germans\"}]}]}");
+        when(gameSummaryDbRepository.findAll()).thenReturn(List.of(row1, row2));
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        assertEquals(2, stats.size());
+        final CivilizationStatsDto britons = statsFor(stats, "Britons");
+        assertEquals(2, britons.getGamesPlayed());
+        assertEquals(0, britons.getWins());
+        assertEquals(0.0, britons.getWinRate(), 0.0001);
+        final CivilizationStatsDto germans = statsFor(stats, "Germans");
+        assertEquals(1, germans.getGamesPlayed());
+        assertEquals(0, germans.getWins());
+        assertEquals(0.0, germans.getWinRate(), 0.0001);
+    }
+
+    @Test
+    public void testGetCivilizationStats_NullOrNonObjectSummaryData_Skipped() throws Exception {
+        // given
+        final GameSummaryDao nullData = statsDao("g1", null);
+        final GameSummaryDao numberNode = statsDao("g2", "123");
+        final GameSummaryDao textNode = statsDao("g3", "\"just a string\"");
+        final GameSummaryDao valid = statsDao("g4",
+            "{\"winningTeam\":{\"players\":[{\"name\":\"p1\",\"civilization\":\"Britons\"}]},\"losingTeams\":[]}");
+        when(gameSummaryDbRepository.findAll()).thenReturn(List.of(nullData, numberNode, textNode, valid));
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        assertEquals(1, stats.size());
+        assertEquals("Britons", stats.get(0).getCivilization());
+        assertEquals(1, stats.get(0).getGamesPlayed());
+        assertEquals(1, stats.get(0).getWins());
+        assertEquals(1.0, stats.get(0).getWinRate(), 0.0001);
+    }
+
+    @Test
+    public void testGetCivilizationStats_MissingBlankOrNonTextCivilization_Skipped() throws Exception {
+        // given
+        final GameSummaryDao row = statsDao("g1",
+            "{\"winningTeam\":{\"players\":["
+                + "{\"name\":\"p1\"},"
+                + "{\"name\":\"p2\",\"civilization\":\"\"},"
+                + "{\"name\":\"p3\",\"civilization\":\"   \"},"
+                + "{\"name\":\"p4\",\"civilization\":42},"
+                + "{\"name\":\"p5\",\"civilization\":\"Britons\"}"
+                + "]},\"losingTeams\":[]}");
+        when(gameSummaryDbRepository.findAll()).thenReturn(List.of(row));
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        assertEquals(1, stats.size());
+        assertEquals("Britons", stats.get(0).getCivilization());
+        assertEquals(1, stats.get(0).getGamesPlayed());
+        assertEquals(1, stats.get(0).getWins());
+        assertEquals(1.0, stats.get(0).getWinRate(), 0.0001);
+    }
+
+    @Test
+    public void testGetCivilizationStats_DuplicateCivInSameTeam_CountedOnce() throws Exception {
+        // given
+        final GameSummaryDao row = statsDao("g1",
+            "{\"winningTeam\":{\"players\":[{\"name\":\"p1\",\"civilization\":\"Britons\"},{\"name\":\"p2\",\"civilization\":\"Britons\"}]},"
+                + "\"losingTeams\":[{\"players\":[{\"name\":\"p3\",\"civilization\":\"Germans\"},{\"name\":\"p4\",\"civilization\":\"Germans\"}]}]}");
+        when(gameSummaryDbRepository.findAll()).thenReturn(List.of(row));
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        assertEquals(2, stats.size());
+        final CivilizationStatsDto britons = statsFor(stats, "Britons");
+        assertEquals(1, britons.getGamesPlayed());
+        assertEquals(1, britons.getWins());
+        assertEquals(1.0, britons.getWinRate(), 0.0001);
+        final CivilizationStatsDto germans = statsFor(stats, "Germans");
+        assertEquals(1, germans.getGamesPlayed());
+        assertEquals(0, germans.getWins());
+        assertEquals(0.0, germans.getWinRate(), 0.0001);
+    }
+
+    @Test
+    public void testGetCivilizationStats_DuplicateCivWinningAndLosing_CountedOncePerGame() throws Exception {
+        // given
+        final GameSummaryDao row = statsDao("g1",
+            "{\"winningTeam\":{\"players\":[{\"name\":\"p1\",\"civilization\":\"Britons\"}]},"
+                + "\"losingTeams\":[{\"players\":[{\"name\":\"p2\",\"civilization\":\"Britons\"},{\"name\":\"p3\",\"civilization\":\"Germans\"}]}]}");
+        when(gameSummaryDbRepository.findAll()).thenReturn(List.of(row));
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        final CivilizationStatsDto britons = statsFor(stats, "Britons");
+        assertEquals(1, britons.getGamesPlayed());
+        assertEquals(1, britons.getWins());
+        assertEquals(1.0, britons.getWinRate(), 0.0001);
+        final CivilizationStatsDto germans = statsFor(stats, "Germans");
+        assertEquals(1, germans.getGamesPlayed());
+        assertEquals(0, germans.getWins());
+        assertEquals(0.0, germans.getWinRate(), 0.0001);
+    }
+
+    @Test
+    public void testGetCivilizationStats_EmptyTable_ReturnsEmptyList() {
+        // given
+        when(gameSummaryDbRepository.findAll()).thenReturn(Collections.emptyList());
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        assertNotNull(stats);
+        assertTrue(stats.isEmpty());
+    }
+
+    @Test
+    public void testGetCivilizationStats_Rounding_HalfUp() throws Exception {
+        // given: Britons 1w/3g (1/3), Germans 1w/2g, Franks 1w/2g, Huns 2w/3g (2/3), Ottomans 2w/3g (2/3), Aztecs 1w/1g
+        final List<GameSummaryDao> rows = new ArrayList<>();
+        rows.add(statsDao("g1", winLoseRow("Britons", "Germans")));
+        rows.add(statsDao("g2", winLoseRow("Franks", "Britons")));
+        rows.add(statsDao("g3", winLoseRow("Germans", "Franks")));
+        rows.add(statsDao("g4", winLoseRow("Huns", "Mongols")));
+        rows.add(statsDao("g5", winLoseRow("Huns", "Saxons")));
+        rows.add(statsDao("g6", winLoseRow("Aztecs", "Huns")));
+        rows.add(statsDao("g7", winLoseRow("Ottomans", "Czechs")));
+        rows.add(statsDao("g8", winLoseRow("Ottomans", "Britons")));
+        rows.add(statsDao("g9", winLoseRow("Czechs", "Ottomans")));
+        when(gameSummaryDbRepository.findAll()).thenReturn(rows);
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        assertEquals(9, stats.size());
+        assertEquals(1, statsFor(stats, "Britons").getWins());
+        assertEquals(3, statsFor(stats, "Britons").getGamesPlayed());
+        assertEquals(0.333, statsFor(stats, "Britons").getWinRate(), 0.0001);
+        assertEquals(1, statsFor(stats, "Germans").getWins());
+        assertEquals(2, statsFor(stats, "Germans").getGamesPlayed());
+        assertEquals(0.5, statsFor(stats, "Germans").getWinRate(), 0.0001);
+        assertEquals(1, statsFor(stats, "Franks").getWins());
+        assertEquals(2, statsFor(stats, "Franks").getGamesPlayed());
+        assertEquals(0.5, statsFor(stats, "Franks").getWinRate(), 0.0001);
+        assertEquals(2, statsFor(stats, "Huns").getWins());
+        assertEquals(3, statsFor(stats, "Huns").getGamesPlayed());
+        assertEquals(0.667, statsFor(stats, "Huns").getWinRate(), 0.0001);
+        assertEquals(2, statsFor(stats, "Ottomans").getWins());
+        assertEquals(3, statsFor(stats, "Ottomans").getGamesPlayed());
+        assertEquals(0.667, statsFor(stats, "Ottomans").getWinRate(), 0.0001);
+        assertEquals(0.5, statsFor(stats, "Czechs").getWinRate(), 0.0001);
+        assertEquals(1, statsFor(stats, "Aztecs").getWins());
+        assertEquals(1, statsFor(stats, "Aztecs").getGamesPlayed());
+        assertEquals(1.0, statsFor(stats, "Aztecs").getWinRate(), 0.0001);
+        assertEquals(0.0, statsFor(stats, "Mongols").getWinRate(), 0.0001);
+        assertEquals(0.0, statsFor(stats, "Saxons").getWinRate(), 0.0001);
+    }
+
+    @Test
+    public void testGetCivilizationStats_Rounding_SpecExample_7Of12() throws Exception {
+        // given: Russians win 7 of 12 games (7/12 = 0.58333... -> 0.583)
+        final List<GameSummaryDao> rows = new ArrayList<>();
+        for (int i = 1; i <= 7; i++) {
+            rows.add(statsDao("g" + i, winLoseRow("Russians", "FillerW" + i)));
+        }
+        for (int i = 8; i <= 12; i++) {
+            rows.add(statsDao("g" + i, winLoseRow("FillerL" + i, "Russians")));
+        }
+        when(gameSummaryDbRepository.findAll()).thenReturn(rows);
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        final CivilizationStatsDto russians = statsFor(stats, "Russians");
+        assertEquals(12, russians.getGamesPlayed());
+        assertEquals(7, russians.getWins());
+        assertEquals(0.583, russians.getWinRate(), 0.0001);
+    }
+
+    @Test
+    public void testGetCivilizationStats_Ordering_WinsDesc_GamesDesc_CivAsc() throws Exception {
+        // given
+        final List<GameSummaryDao> rows = new ArrayList<>();
+        rows.add(statsDao("g1", winLoseRow("Huns", "Mongols")));
+        rows.add(statsDao("g2", winLoseRow("Britons", "Saxons")));
+        rows.add(statsDao("g3", winLoseRow("Huns", "Germans")));
+        rows.add(statsDao("g4", winLoseRow("Britons", "Mongols")));
+        rows.add(statsDao("g5", winLoseRow("Huns", "Franks")));
+        rows.add(statsDao("g6", winLoseRow("Aztecs", "Mongols")));
+        when(gameSummaryDbRepository.findAll()).thenReturn(rows);
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        // Huns 3w/3g, Britons 2w/2g, Aztecs 1w/1g,
+        // Mongols 0w/3g, Franks 0w/1g, Germans 0w/1g, Saxons 0w/1g
+        assertEquals(List.of("Huns", "Britons", "Aztecs", "Mongols", "Franks", "Germans", "Saxons"),
+            stats.stream().map(CivilizationStatsDto::getCivilization).toList());
+        assertEquals(3, statsFor(stats, "Mongols").getGamesPlayed());
+        assertEquals(1, statsFor(stats, "Saxons").getGamesPlayed());
+        assertEquals(1, statsFor(stats, "Germans").getGamesPlayed());
+        assertEquals(1, statsFor(stats, "Franks").getGamesPlayed());
+    }
+
+    @Test
+    public void testGetCivilizationStats_NullLeaderboard_UsesFindAll() {
+        // given
+        when(gameSummaryDbRepository.findAll()).thenReturn(Collections.emptyList());
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats(null);
+
+        // then
+        assertNotNull(stats);
+        verify(gameSummaryDbRepository).findAll();
+        verify(gameSummaryDbRepository, never()).findByLeaderboard(anyString());
+    }
+
+    @Test
+    public void testGetCivilizationStats_LeaderboardPresent_UsesFindByLeaderboard() {
+        // given
+        when(gameSummaryDbRepository.findByLeaderboard("rm_1v1")).thenReturn(Collections.emptyList());
+
+        // when
+        final List<CivilizationStatsDto> stats = gameSummaryService.getCivilizationStats("rm_1v1");
+
+        // then
+        assertNotNull(stats);
+        verify(gameSummaryDbRepository).findByLeaderboard("rm_1v1");
+        verify(gameSummaryDbRepository, never()).findAll();
     }
 }
