@@ -27,3 +27,13 @@
 - Method naming could follow snake_case or camelCaset convention for test methods (e.g., `get_user_by_id_ok`, `get_user_by_id_not_found_ko`).
 - Avoid reflection in tests.
 - Avoid business logic in tests; focus on behavior verification.
+
+## CDLC Hard Rules (AI-orchestrated builds)
+
+These rules apply to all CDLC pipeline work (worktrees under `~/projects/aoe-opp-info-worktrees/` on branches `cdlc/feat-*`) and are non-negotiable:
+
+- **Verification is H2 only.** `./gradlew test` is the source of truth. Never run `bootRun`, `bootTest`, or any task that starts the real application server.
+- **Never use the `local` Spring profile.** Do not pass `--spring.profiles.active=local` and never connect to a PostgreSQL database (including `localhost:5477`) from a worktree. The real database holds live game data and must not be touched by builds.
+- **Flyway migrations are additive only.** New versions (`V{n}__*.sql`) may add tables, columns or indexes. Never modify or delete an existing migration.
+- **Keep the `/api/v1/aoe4-opp` JSON shapes in sync with the `my-first-vite` frontend** (`src/features/aoe4-opp/aoe4OppApi.ts`). New endpoints are additive; existing response shapes are stable.
+- **The full existing test suite must stay green** (`./gradlew test`). New features are covered by tests following the existing JUnit 5 + Mockito, `@SpringBootTest` on H2, given/when/then patterns.
